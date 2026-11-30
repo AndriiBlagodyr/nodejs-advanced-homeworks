@@ -12,9 +12,9 @@ Place an order, then read it back.
 2. The body is validated (`CreateOrderDto`). A bad body does not reach the stock check.
 3. `AuthGuard` rejects a missing or dead token with 401. Reading or streaming someone else's order returns 403.
 4. `placeOrder` decrements stock with `stock >= quantity` in the same transaction as the order and the `order.placed` outbox row. A shortfall rolls the order back.
-5. The order row is in Postgres. A replay of the same idempotency key returns the same order and `Idempotent-Replayed: true`.
-6. The relay publishes the outbox row to RabbitMQ. That is the background step. The order is already stored before the broker sees it.
-7. `GET /orders/:orderId` returns the stored order. `GET /orders/:orderId/events` is the owner's stream of status events.
+5. The order row is in Postgres with status `pending`. A replay of the same idempotency key returns that order and `Idempotent-Replayed: true`. The same items for the same user are one checkout: a new key does not insert a second order.
+6. The relay publishes the outbox row to RabbitMQ. The consumer writes `order_confirmations` and sets the order to `completed`. The order is already stored before the broker sees it.
+7. `GET /orders/:orderId` returns the stored order, including `status` and `confirmation` (null until the consumer commits). `GET /orders/:orderId/events` is the owner's stream of status events.
 8. The request log line and the trace share one id. Metrics are the RED series. The dashboard is `observability/grafana/dashboards/red.json`.
 9. `npm run test:e2e` covers the HTTP contour. `npm run test:unit` covers the business rules without HTTP. `npm run test:integration` hits the real database.
 10. The same image digest is what the pipeline deploys into kind. The green run is [pipeline 44399064478](https://github.com/AndriiBlagodyr/nodejs-advanced-homeworks/actions/runs/44399064478). The push to `main` after that merge is [deploy 44478884659](https://github.com/AndriiBlagodyr/nodejs-advanced-homeworks/actions/runs/44478884659).
@@ -23,11 +23,13 @@ Liveness is `GET /healthz`. Readiness is `GET /readyz`. They are different paths
 
 ## Local run and tests
 
-One command starts every component of this contour: Postgres, PgBouncer, RabbitMQ, both Redis instances, the object store, Jaeger, Prometheus, and Grafana.
+One command starts every component of this contour, including the API on port 3000 and the relay/consumer worker: Postgres, PgBouncer, RabbitMQ, both Redis instances, the object store, Jaeger, Prometheus, and Grafana.
 
 ```bash
 docker compose up -d --wait
 ```
+
+The API container migrates and seeds on start. Seeded users (`ada@example.com` and the other seven addresses in `src/seed.ts`) log in with password `marketplace-dev`. A missing `Idempotency-Key` on `POST /orders` is `400` with `Content-Type: application/problem+json`.
 
 The acceptance exports, the vault bypass, and the three observability demos are the block under `## Grading` further down. `npm run start` exits non-zero and names every missing variable when the config is broken. It does not open the database first.
 
@@ -1185,8 +1187,8 @@ write. The same boundary covers every way into an order:
   body are gone. `scripts/realtime-demo.mjs` needs `ACCESS_TOKEN`.
 - `POST /session` (HW-23) is behind `AuthGuard` and takes the user from `sub`.
 
-Seed users have no password, so they cannot log in. Demos and tests create
-their own users.
+Seed users share the password `marketplace-dev` (`src/seed.ts` writes
+`password_hash`). Demos and tests still create their own users.
 
 ### The role in the token is a cache
 

@@ -1,6 +1,10 @@
 import { DataSource } from 'typeorm';
+import { hashPassword } from './auth/password';
 import { createDataSourceOptions } from './data-source';
 import { IdempotencyRecord, Order, OrderItem, Product, User } from './entities';
+
+/** Dev login for every seeded user. Documented in the README. Not a production secret. */
+export const SEED_PASSWORD = 'marketplace-dev';
 
 const USERS: Array<Pick<User, 'id' | 'email' | 'fullName' | 'balanceCents'>> = [
   { id: '1', email: 'ada@example.com', fullName: 'Ada Lovelace', balanceCents: 10_000_000 },
@@ -114,15 +118,17 @@ async function seed(): Promise<void> {
   await ds.initialize();
 
   try {
+    const passwordHash = await hashPassword(SEED_PASSWORD);
     for (const user of USERS) {
       await ds.query(
-        `INSERT INTO users (id, email, full_name, balance_cents)
-         VALUES ($1, $2, $3, $4)
+        `INSERT INTO users (id, email, full_name, balance_cents, password_hash)
+         VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (id) DO UPDATE SET
            email = EXCLUDED.email,
            full_name = EXCLUDED.full_name,
-           balance_cents = EXCLUDED.balance_cents`,
-        [user.id, user.email, user.fullName, user.balanceCents],
+           balance_cents = EXCLUDED.balance_cents,
+           password_hash = EXCLUDED.password_hash`,
+        [user.id, user.email, user.fullName, user.balanceCents, passwordHash],
       );
     }
 

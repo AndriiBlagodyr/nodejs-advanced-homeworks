@@ -259,14 +259,28 @@ components:
           maxItems: 100
           items:
             $ref: "#/components/schemas/OrderItemInput"
+    OrderConfirmation:
+      type: object
+      additionalProperties: false
+      required: [event_id, confirmed_at]
+      properties:
+        event_id:
+          type: string
+          minLength: 1
+        confirmed_at:
+          type: string
+          format: date-time
     Order:
       type: object
       additionalProperties: false
-      required: [id, items, total_cents, created_at]
+      required: [id, status, items, total_cents, created_at, confirmation]
       properties:
         id:
           type: integer
           minimum: 1
+        status:
+          type: string
+          enum: [pending, completed, cancelled, refunded]
         items:
           type: array
           minItems: 1
@@ -279,6 +293,11 @@ components:
         created_at:
           type: string
           format: date-time
+        confirmation:
+          description: Written by the order consumer. Null until that processing commits.
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/OrderConfirmation"
     ProductPage:
       type: object
       additionalProperties: false

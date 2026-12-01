@@ -49,6 +49,13 @@ export async function applyOrderPlaced(pool: Pool, event: OrderPlacedEvent): Pro
        ON CONFLICT (order_id) DO NOTHING`,
       [event.data.orderId, event.eventId, event.data.userId, event.data.totalCents],
     );
+    await client.query(
+      `UPDATE orders
+          SET status = 'completed'
+        WHERE id = $1
+          AND status = 'pending'`,
+      [event.data.orderId],
+    );
     await client.query('COMMIT');
     return true;
   } catch (err) {

@@ -74,6 +74,7 @@ async function placeOrder(token: string): Promise<number> {
   const res = await supertest(app.getHttpServer())
     .post('/orders')
     .set('Authorization', `Bearer ${token}`)
+    .set('Idempotency-Key', `e2e-${Date.now()}-${Math.random()}`)
     .send({ items: [{ product_id: 1, quantity: 1 }] })
     .expect(201);
   return res.body.id as number;
@@ -202,21 +203,52 @@ describe('Marketplace E2E', () => {
     const createRes = await supertest(app.getHttpServer())
       .post('/orders')
       .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'e2e-happy-path')
       .send({ items: [{ product_id: 1, quantity: 2 }] })
       .expect(201);
 
     expect(createRes.body).toHaveProperty('id');
+    expect(createRes.body.status).toBe('pending');
+    expect(createRes.body.confirmation).toBeNull();
     expect(createRes.body.total_cents).toBe(1000);
     expect(createRes.headers.location).toMatch(/^\/orders\/\d+$/);
 
     const orderId = createRes.body.id;
+    const replay = await supertest(app.getHttpServer())
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'e2e-happy-path-again')
+      .send({ items: [{ product_id: 1, quantity: 2 }] })
+      .expect(201);
+    expect(replay.body.id).toBe(orderId);
+    expect(replay.headers['idempotent-replayed']).toBe('true');
+
     const getRes = await supertest(app.getHttpServer())
       .get(`/orders/${orderId}`)
       .set('Authorization', `Bearer ${token}`)
       .expect(200);
 
     expect(getRes.body.id).toBe(orderId);
+    expect(getRes.body.status).toBe('pending');
+    expect(getRes.body.confirmation).toBeNull();
     expect(getRes.body.items).toHaveLength(1);
+  });
+
+  it('POST /orders without Idempotency-Key is problem+json 400', async () => {
+    const token = await login();
+    const res = await supertest(app.getHttpServer())
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ items: [{ product_id: 1, quantity: 1 }] })
+      .expect(400);
+    expect(res.headers['content-type']).toContain('application/problem+json');
+    expect(res.body).toMatchObject({
+      type: 'about:blank',
+      title: 'Bad Request',
+      status: 400,
+      instance: '/orders',
+    });
+    expect(typeof res.body.detail).toBe('string');
   });
 
   it('GET /orders/999999 returns 404', async () => {
@@ -229,10 +261,12 @@ describe('Marketplace E2E', () => {
 
   it('POST /orders with invalid body returns 400', async () => {
     const token = await login();
-    await supertest(app.getHttpServer())
+    const res = await supertest(app.getHttpServer())
       .post('/orders')
       .set('Authorization', `Bearer ${token}`)
+      .set('Idempotency-Key', 'e2e-invalid-body')
       .send({ items: [] })
       .expect(400);
+    expect(res.headers['content-type']).toContain('application/problem+json');
   });
 });

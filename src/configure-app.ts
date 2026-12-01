@@ -1,5 +1,6 @@
 import { type INestApplication, ValidationPipe } from '@nestjs/common';
 import type { Express } from 'express';
+import { ProblemFilter } from './http/problem';
 
 /**
  * Which hops may set X-Forwarded-For / X-Forwarded-Proto. req.ip (rate-limit
@@ -21,6 +22,7 @@ export function trustProxySetting(raw = process.env.TRUST_PROXY): boolean | numb
 
 export function configureApp(app: INestApplication): void {
   (app.getHttpAdapter().getInstance() as Express).set('trust proxy', trustProxySetting());
+  app.useGlobalFilters(new ProblemFilter());
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,

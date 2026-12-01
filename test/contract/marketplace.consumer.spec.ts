@@ -57,4 +57,36 @@ describe('Marketplace Consumer Contract', () => {
         expect(body).toHaveProperty('name');
       });
   });
+
+  it('rejects an order that omits Idempotency-Key', async () => {
+    await provider
+      .addInteraction()
+      .uponReceiving('an order create without Idempotency-Key')
+      .withRequest('POST', '/orders', (builder) => {
+        builder.headers({ 'Content-Type': 'application/json' });
+        builder.jsonBody({ items: [{ product_id: 1, quantity: 1 }] });
+      })
+      .willRespondWith(400, (builder) => {
+        builder.headers({ 'Content-Type': 'application/problem+json' });
+        builder.jsonBody({
+          type: string('about:blank'),
+          title: string('Bad Request'),
+          status: integer(400),
+          detail: string('Idempotency-Key header is required'),
+          instance: string('/orders'),
+        });
+      })
+      .executeTest(async (mockServer) => {
+        const res = await fetch(`${mockServer.url}/orders`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items: [{ product_id: 1, quantity: 1 }] }),
+        });
+        expect(res.status).toBe(400);
+        expect(res.headers.get('content-type')).toContain('application/problem+json');
+        const body = await res.json();
+        expect(body.status).toBe(400);
+        expect(body.detail).toEqual(expect.any(String));
+      });
+  });
 });

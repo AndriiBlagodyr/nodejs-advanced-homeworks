@@ -20,11 +20,18 @@ export interface OrderItemResponse {
   line_total_cents: number;
 }
 
+export interface OrderConfirmationView {
+  event_id: string;
+  confirmed_at: string;
+}
+
 export interface OrderResponse {
   id: number;
+  status: OrderStatus;
   items: OrderItemResponse[];
   total_cents: number;
   created_at: string;
+  confirmation: OrderConfirmationView | null;
 }
 
 export interface OrderPage {
@@ -42,9 +49,10 @@ export class OrdersService {
     private readonly orderEvents: OrderEventsService,
   ) {}
 
-  private toResponse(order: Order): OrderResponse {
+  private toResponse(order: Order, confirmation: OrderConfirmationView | null): OrderResponse {
     return {
       id: Number(order.id),
+      status: order.status,
       items: (order.items ?? []).map((i) => ({
         product_id: Number(i.productId),
         quantity: i.quantity,
@@ -53,7 +61,28 @@ export class OrdersService {
       })),
       total_cents: order.totalCents,
       created_at: order.createdAt.toISOString(),
+      confirmation,
     };
+  }
+
+  /** The row the outbox consumer writes. GET is the only reader. */
+  private async confirmationsFor(ids: string[]): Promise<Map<string, OrderConfirmationView>> {
+    const map = new Map<string, OrderConfirmationView>();
+    if (ids.length === 0) return map;
+    const rows: Array<{ order_id: string; event_id: string; confirmed_at: Date | string }> =
+      await this.dataSource.query(
+        `SELECT order_id::text AS order_id, event_id, confirmed_at
+           FROM order_confirmations
+          WHERE order_id::text = ANY($1::text[])`,
+        [ids],
+      );
+    for (const row of rows) {
+      map.set(String(row.order_id), {
+        event_id: row.event_id,
+        confirmed_at: new Date(row.confirmed_at).toISOString(),
+      });
+    }
+    return map;
   }
 
   /**
@@ -75,9 +104,9 @@ export class OrdersService {
     });
 
     const hasMore = orders.length > limit;
-    const items = (hasMore ? orders.slice(0, limit) : orders).map((o) =>
-      this.toResponse(o),
-    );
+    const page = hasMore ? orders.slice(0, limit) : orders;
+    const confirmations = await this.confirmationsFor(page.map((order) => String(order.id)));
+    const items = page.map((order) => this.toResponse(order, confirmations.get(String(order.id)) ?? null));
 
     return {
       items,
@@ -122,7 +151,8 @@ export class OrdersService {
     if (viewer.role !== 'admin' && String(order.userId) !== viewer.sub) {
       throw new ForbiddenException('forbidden');
     }
-    return this.toResponse(order);
+    const confirmations = await this.confirmationsFor([String(order.id)]);
+    return this.toResponse(order, confirmations.get(String(order.id)) ?? null);
   }
 
   /**
@@ -143,7 +173,9 @@ export class OrdersService {
       where: { id: saved.id } as any,
       relations: ['items'],
     });
-    return this.toResponse(withItems ?? saved);
+    const shown = withItems ?? saved;
+    const confirmations = await this.confirmationsFor([String(shown.id)]);
+    return this.toResponse(shown, confirmations.get(String(shown.id)) ?? null);
   }
 
   create(

@@ -20,6 +20,7 @@ import { OutboxRetryAndRetention1726400000000 } from './migrations/1726400000000
 import { Auth1726500000000 } from './migrations/1726500000000-Auth';
 import { AuthFamilyDenylist1726600000000 } from './migrations/1726600000000-AuthFamilyDenylist';
 import { Files1726700000000 } from './migrations/1726700000000-Files';
+import { CheckoutHash1726800000000 } from './migrations/1726800000000-CheckoutHash';
 
 function postgresConnection(): Record<string, string | number | undefined> {
   if (process.env.DB_URL || process.env.DATABASE_URL) {
@@ -64,6 +65,7 @@ export function createDataSourceOptions(
       Auth1726500000000,
       AuthFamilyDenylist1726600000000,
       Files1726700000000,
+      CheckoutHash1726800000000,
     ],
     ...overrides,
   } as DataSourceOptions;

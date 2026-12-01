@@ -20,8 +20,14 @@ export type PlaceOrderInput = {
   idempotencyKey?: string;
 };
 
+export type OrderConfirmationView = {
+  event_id: string;
+  confirmed_at: string;
+};
+
 export type OrderResponseBody = {
   id: number;
+  status: string;
   items: Array<{
     product_id: number;
     quantity: number;
@@ -30,6 +36,7 @@ export type OrderResponseBody = {
   }>;
   total_cents: number;
   created_at: string;
+  confirmation: OrderConfirmationView | null;
 };
 
 export type PlaceOrderResult = {
@@ -56,15 +63,18 @@ export async function placeOrder(
 ): Promise<PlaceOrderResult> {
   const key = input.idempotencyKey;
   const requestHash = hashRequest(input);
+  const checkoutHash = hashCheckout(input);
 
   if (key) {
     const prior = await findReplay(ds.manager, key, requestHash);
     if (prior) return prior;
   }
+  const existingCheckout = await findCheckout(ds.manager, input.userId, checkoutHash);
+  if (existingCheckout) return existingCheckout;
 
   try {
     return await ds.transaction(async (manager) => {
-      const order = await insertOrder(manager, input);
+      const order = await insertOrder(manager, input, checkoutHash);
       const body = toResponseBody(order);
 
       if (key) {
@@ -102,15 +112,29 @@ export async function placeOrder(
       const prior = await findReplay(ds.manager, key, requestHash);
       if (prior) return prior;
     }
+    if (isCheckoutConflict(err)) {
+      const prior = await findCheckout(ds.manager, input.userId, checkoutHash);
+      if (prior) return prior;
+    }
     throw err;
   }
 }
 
 /**
- * The key identifies the intent; the hash only guards against reusing one
- * key for a different request. Two identical orders with different keys are
- * two orders.
+ * The header key identifies one HTTP attempt. The checkout hash is the cart:
+ * the same user and the same items are one order, even when the client sends
+ * a new Idempotency-Key. The request hash only rejects reuse of one key for
+ * a different body.
  */
+function hashCheckout(input: PlaceOrderInput): string {
+  const items = [...input.items]
+    .map((item) => [String(item.productId), item.quantity] as const)
+    .sort((a, b) => a[0].localeCompare(b[0]) || a[1] - b[1]);
+  return createHash('sha256')
+    .update(JSON.stringify({ userId: String(input.userId), items }))
+    .digest('hex');
+}
+
 function hashRequest(input: PlaceOrderInput): string {
   return createHash('sha256')
     .update(
@@ -147,7 +171,80 @@ async function findReplay(
   return { status: rows[0].response_status, body: rows[0].response_body, replayed: true };
 }
 
-async function insertOrder(manager: EntityManager, input: PlaceOrderInput): Promise<PlacedOrder> {
+function isCheckoutConflict(err: unknown): boolean {
+  const error = err as {
+    code?: string;
+    constraint?: string;
+    message?: string;
+    driverError?: { code?: string; constraint?: string; message?: string };
+  };
+  const code = error.code ?? error.driverError?.code;
+  const constraint = error.constraint ?? error.driverError?.constraint ?? '';
+  const message = `${error.message ?? ''} ${error.driverError?.message ?? ''}`;
+  return code === '23505' && (constraint === 'orders_user_checkout_uidx' || message.includes('orders_user_checkout_uidx'));
+}
+
+async function findCheckout(
+  manager: EntityManager,
+  userId: string,
+  checkoutHash: string,
+): Promise<PlaceOrderResult | null> {
+  const orders: Array<{
+    id: string;
+    status: string;
+    total_cents: number | string;
+    created_at: Date | string;
+  }> = await manager.query(
+    `SELECT id::text AS id, status, total_cents, created_at
+       FROM orders
+      WHERE user_id = $1 AND checkout_hash = $2`,
+    [userId, checkoutHash],
+  );
+  if (orders.length === 0) return null;
+  const order = orders[0];
+  const items: Array<{
+    product_id: string;
+    quantity: number;
+    unit_price_cents: number | string;
+    line_total_cents: number | string;
+  }> = await manager.query(
+    `SELECT product_id::text AS product_id, quantity, unit_price_cents, line_total_cents
+       FROM order_items
+      WHERE order_id = $1
+      ORDER BY id`,
+    [order.id],
+  );
+  const confirmations: Array<{ event_id: string; confirmed_at: Date | string }> = await manager.query(
+    `SELECT event_id, confirmed_at FROM order_confirmations WHERE order_id = $1`,
+    [order.id],
+  );
+  const confirmation = confirmations[0];
+  return {
+    status: 201,
+    replayed: true,
+    body: {
+      id: Number(order.id),
+      status: order.status,
+      items: items.map((item) => ({
+        product_id: Number(item.product_id),
+        quantity: item.quantity,
+        unit_price_cents: Number(item.unit_price_cents),
+        line_total_cents: Number(item.line_total_cents),
+      })),
+      total_cents: Number(order.total_cents),
+      created_at: new Date(order.created_at).toISOString(),
+      confirmation: confirmation
+        ? { event_id: confirmation.event_id, confirmed_at: new Date(confirmation.confirmed_at).toISOString() }
+        : null,
+    },
+  };
+}
+
+async function insertOrder(
+  manager: EntityManager,
+  input: PlaceOrderInput,
+  checkoutHash: string,
+): Promise<PlacedOrder> {
   const shippingCountry = input.shippingCountry ?? 'US';
   // Stable lock order across concurrent orders touching the same products.
   const items = [...input.items].sort((a, b) => Number(a.productId) - Number(b.productId));
@@ -185,10 +282,10 @@ async function insertOrder(manager: EntityManager, input: PlaceOrderInput): Prom
   const totalCents = lines.reduce((sum, l) => sum + l.lineTotalCents, 0);
   const orderRows = returningRows<{ id: string; created_at: Date }>(
     await manager.query(
-      `INSERT INTO orders (user_id, status, total_cents, shipping_country)
-       VALUES ($1, 'completed', $2, $3)
+      `INSERT INTO orders (user_id, status, total_cents, shipping_country, checkout_hash)
+       VALUES ($1, 'pending', $2, $3, $4)
        RETURNING id, created_at`,
-      [input.userId, totalCents, shippingCountry],
+      [input.userId, totalCents, shippingCountry, checkoutHash],
     ),
   );
   const orderId = String(orderRows[0].id);
@@ -223,5 +320,7 @@ function toResponseBody(order: PlacedOrder): OrderResponseBody {
     })),
     total_cents: order.totalCents,
     created_at: order.createdAt.toISOString(),
+    status: 'pending',
+    confirmation: null,
   };
 }

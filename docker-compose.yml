@@ -196,6 +196,72 @@ services:
       timeout: 5s
       retries: 30
 
+  app:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.compose
+    depends_on:
+      db:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      redis-cache:
+        condition: service_healthy
+      redis-queue:
+        condition: service_healthy
+      storage:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: "3000"
+      WARMUP_MS: "0"
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_USER: app
+      DB_NAME: marketplace
+      DB_PASSWORD: marketplace_dev_password
+      DATABASE_URL: postgres://app:marketplace_dev_password@db:5432/marketplace
+      BROKER_URL: amqp://app:app@rabbitmq:5672
+      REDIS_URL: redis://redis-cache:6379
+      REDIS_QUEUE_URL: redis://redis-queue:6379
+      STORAGE_ENDPOINT: http://storage:9000
+      STORAGE_REGION: us-east-1
+      STORAGE_ACCESS_KEY: hw26user
+      STORAGE_SECRET_KEY: hw26secretpass
+      STORAGE_BUCKET: hw26-files
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  worker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.compose
+    entrypoint: ["/worker-entrypoint.sh"]
+    depends_on:
+      app:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      redis-queue:
+        condition: service_healthy
+    environment:
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_USER: app
+      DB_NAME: marketplace
+      DB_PASSWORD: marketplace_dev_password
+      DATABASE_URL: postgres://app:marketplace_dev_password@db:5432/marketplace
+      BROKER_URL: amqp://app:app@rabbitmq:5672
+      REDIS_QUEUE_URL: redis://redis-queue:6379
+    restart: unless-stopped
+
 volumes:
   postgres_data:
   pact_db_data:

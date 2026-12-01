@@ -25,6 +25,7 @@ import { OrdersService } from './orders.service';
 import { CreateOrderDto } from './create-order.dto';
 import { UpdateOrderStatusDto } from './update-order-status.dto';
 import { OrderEventsService, type OrderStatusEvent } from './order-events.service';
+import { detailOf, writeProblem } from '../http/problem';
 
 @Controller('orders')
 export class OrdersController {
@@ -59,7 +60,7 @@ export class OrdersController {
       await this.orders.requireOwner(id, user.sub);
     } catch (err) {
       if (err instanceof HttpException) {
-        res.status(err.getStatus()).json(err.getResponse());
+        writeProblem(res, err.getStatus(), detailOf(err), req.originalUrl || req.url);
         return;
       }
       throw err;
@@ -119,8 +120,11 @@ export class OrdersController {
     @Res({ passthrough: true }) res: Response,
   ) {
     const userId = user.sub;
-    const idempotencyKey = rawKey?.trim() || undefined;
-    if (idempotencyKey && idempotencyKey.length > 255) {
+    const idempotencyKey = rawKey?.trim() ?? '';
+    if (!idempotencyKey) {
+      throw new BadRequestException('Idempotency-Key header is required');
+    }
+    if (idempotencyKey.length > 255) {
       throw new BadRequestException('Idempotency-Key must be at most 255 characters');
     }
 

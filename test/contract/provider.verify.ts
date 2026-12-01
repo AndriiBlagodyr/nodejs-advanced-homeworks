@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import path from 'path';
 import { Verifier } from '@pact-foundation/pact';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -56,6 +57,7 @@ async function run(): Promise<void> {
   const address = app.getHttpServer().address();
   const port = typeof address === 'string' ? 3000 : address.port;
   const providerBaseUrl = `http://127.0.0.1:${port}`;
+  await assertServiceMatchesOpenApi(providerBaseUrl);
 
   const providerVersion = process.env.PROVIDER_VERSION ?? '1.0.0-local';
   const brokerUrl = process.env.PACT_BROKER_URL;
@@ -98,6 +100,42 @@ async function run(): Promise<void> {
   } finally {
     await teardown();
   }
+}
+
+/**
+ * The Pact file used to cover only GET /products 200. This reads openapi.yaml
+ * and checks the promises that file makes: Idempotency-Key is required, and
+ * the refusal is application/problem+json with the Problem fields.
+ */
+async function assertServiceMatchesOpenApi(baseUrl: string): Promise<void> {
+  const spec = readFileSync(path.resolve(process.cwd(), 'openapi.yaml'), 'utf8');
+  const keyRequired = /name:\s*Idempotency-Key[\s\S]{0,120}?required:\s*true/.test(spec);
+  if (!keyRequired) throw new Error('openapi.yaml does not mark Idempotency-Key required');
+  if (!spec.includes('application/problem+json')) {
+    throw new Error('openapi.yaml does not declare application/problem+json');
+  }
+  const problemRequired = spec.match(/Problem:[\s\S]*?required:\s*\[([^\]]+)\]/);
+  const fields = (problemRequired?.[1] ?? '')
+    .split(',')
+    .map((field) => field.trim())
+    .filter(Boolean);
+  if (fields.length === 0) throw new Error('openapi.yaml Problem schema has no required fields');
+
+  const res = await fetch(`${baseUrl}/orders`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ items: [{ product_id: 1, quantity: 1 }] }),
+  });
+  const contentType = res.headers.get('content-type') ?? '';
+  if (res.status !== 400 || !contentType.includes('application/problem+json')) {
+    throw new Error(`POST /orders without Idempotency-Key: status=${res.status} content-type=${contentType}`);
+  }
+  const body = (await res.json()) as Record<string, unknown>;
+  const missing = fields.filter((field) => body[field] === undefined || body[field] === null || body[field] === '');
+  if (missing.length > 0) {
+    throw new Error(`problem body is missing ${missing.join(', ')}`);
+  }
+  if (body.status !== 400) throw new Error(`problem status is ${String(body.status)}`);
 }
 
 run().catch((err) => {

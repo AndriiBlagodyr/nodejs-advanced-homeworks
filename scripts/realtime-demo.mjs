@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { randomUUID } from 'node:crypto';
 import { io } from 'socket.io-client';
 
 const BASE = process.env.BASE_URL ?? 'http://127.0.0.1:3000';
@@ -18,6 +19,7 @@ async function createOrder() {
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${accessToken()}`,
+      'Idempotency-Key': randomUUID(),
     },
     body: JSON.stringify({ items: [{ product_id: 1, quantity: 1 }] }),
   });

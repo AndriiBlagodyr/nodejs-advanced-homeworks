@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { createDataSourceOptions } from './data-source';
 import { AuthModule } from './auth/auth.module';
@@ -9,6 +9,7 @@ import { RedisFeaturesModule } from './redis/redis-features.module';
 import { FilesModule } from './files/files.module';
 import { ObservabilityModule } from './observability/observability.module';
 import { storageConfigured } from './storage/config';
+import { requireIdempotencyKey } from './http/problem';
 
 @Module({
   imports: [
@@ -30,4 +31,8 @@ import { storageConfigured } from './storage/config';
     ...(storageConfigured() ? [FilesModule] : []),
   ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(requireIdempotencyKey).forRoutes({ path: 'orders', method: RequestMethod.POST });
+  }
+}
